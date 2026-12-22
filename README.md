@@ -298,6 +298,7 @@ HMD parameters:
 | hw_version        | Hardware version of the device.                                             | str                | optional |
 | identifiers       | A list of IDs that uniquely identify the device (e.g. a serial number).     | list[str] \| str   | optional |
 | connections       | A list of connections to the outside world as tuples `[type, identifier]`.  | list[tuple]        | optional |
+| node_id           | Identifier used in MQTT topics instead of the device name. Set a distinct value for devices with the same name; it is not sent to Home Assistant. | str | optional |
 | configuration_url | Link to a webpage to manage device configuration (HTTP or HTTPS).           | str                | optional |
 | suggested_area    | Suggested name for the area where the device is located.                    | str                | optional |
 | via_device        | Identifier of a device that routes messages between this device and Home Assistant (e.g. hub or parent device). | str                | optional |
@@ -310,6 +311,7 @@ HMD parameters:
   "sw_version": "1.0.0",
   "hw_version": "revA",
   "identifiers": ["SN-123456"],
+  "node_id": "example_thermostat",
   "connections": [["mac", "00:11:22:33:44:55"]],
   "configuration_url": "http://192.168.1.10",
   "suggested_area": "Living Room",
@@ -318,6 +320,8 @@ HMD parameters:
 ```
 
 In DGB, devices can only be configured within an entity using the `device` key. Its value has the structure shown above. DGB slightly modifies this JSON: it sets or overrides the `via_device` key with the unique ID of the DGB service device.
+
+Set `node_id` to a stable, device-specific value when multiple devices have the same name. ha-mqtt-discoverable uses it in the MQTT discovery and state topics in place of the device name, preventing those devices from sharing topics. Keep it unchanged across restarts. Use distinct `identifiers` as well so Home Assistant registers them as separate devices.
 
 [top](#table-of-contents)
 
@@ -334,13 +338,15 @@ The following parameters are shared by all entities and can be added to the `Ent
 | enabled_by_default | Flag that defines whether the entity should be enabled when first added.        | bool       | optional |
 | entity_category    | Classification of a non-primary entity.                                     | str        | optional |
 | expire_after       | Number of seconds after which the sensor’s state expires if it is not updated. After expiry, the sensor’s state becomes unavailable. By default, the sensor state never expires. | int        | optional |
-| force_update       | Sends update events even if the value has not changed. Useful for meaningful value graphs in history. | bool       | optional |
 | icon               | Icon for the sensor.                                                        | str        | optional |
-| object_id          | Set this to generate the `entity_id` in Home Assistant instead of using `name`. | str        | optional |
+| default_entity_id  | Preferred Home Assistant entity ID when the entity is first added (for example, `sensor.example_sensor`). | str        | optional |
 | qos                | The maximum QoS level to be used when receiving messages.                   | int        | optional |
 | unique_id          | Set this to enable editing the sensor from the Home Assistant UI and to integrate with a device. | str        | optional |
 | display_name       | Display name for the Home Assistant UI. If not set, `name` is used.         | str        | optional |
 
+`default_entity_id` replaces the removed `object_id` option. When an entity has a `unique_id`, Home Assistant uses this value only when adding the entity for the first time; it does not rename an existing entity.
+
+The `retain` option documented for supported entities configures Home Assistant to retain commands it publishes to the entity. It does not retain states published by HMD-DGB. Use HMD-DGB’s `persist_action` configuration when an entity or pin state should be restored by HMD-DGB after a restart.
 
 ```json
 {
@@ -350,9 +356,8 @@ The following parameters are shared by all entities and can be added to the `Ent
   "enabled_by_default": true,
   "entity_category": "diagnostic",
   "expire_after": 60,
-  "force_update": false,
   "icon": "mdi:thermometer",
-  "object_id": "example_sensor",
+  "default_entity_id": "sensor.example_sensor",
   "qos": 0,
   "unique_id": "example_sensor_001",
   "display_name": "Example Sensor"
@@ -421,14 +426,12 @@ HMD parameters:
 |------------------|-----------------------------------------------------------------------------|------|---------|
 | component        | The MQTT component type for this entity.                                    | str  | `camera` |
 | topic            | MQTT topic subscribed to receive image payloads.                            | str  | required |
-| retain           | Defines whether the published MQTT message should have the retain flag set. | bool | optional |
 | image_encoding   | Encoding of received image payloads. Set to `b64` to enable base64 decoding. If not set, the payload must be raw binary image data. | str | optional |
 
 ```json
 {
   "component": "camera",
   "topic": "example/camera/image",
-  "retain": false,
   "image_encoding": "b64"
 }
 ```
@@ -459,7 +462,7 @@ HMD parameters:
 | state_closed     | Payload that represents the closed state.                                  | str  | `closed` |
 | state_closing    | Payload that represents the closing state.                                 | str  | `closing` |
 | state_stopped    | Payload that represents the stopped state.                                 | str  | `stopped` |
-| retain           | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain           | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 
 ```json
 {
@@ -586,7 +589,7 @@ HMD parameters:
 | supported_color_modes   | List of supported colour modes. Required if `color_mode` is set. See Home Assistant documentation for valid values. | list[str]   | None |
 | effect                  | Flag that defines whether the light supports effects.                        | bool        | `False` |
 | effect_list             | List of supported effects. Required if `effect` is set.                     | str \| list | None |
-| retain           | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain           | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 
 ```json
 {
@@ -660,7 +663,7 @@ HMD parameters:
 | mode                 | Controls how the number is displayed in the UI. Can be set to `box` or `slider` to force a display mode. | str | None |
 | optimistic           | Flag that defines whether the number entity works in optimistic mode. The default behaviour is `True` if no `state_topic` is defined, otherwise `false`. | bool | None |
 | payload_reset        | Special payload that resets the state to `None` when received on the `state_topic`. | str | None |
-| retain               | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain               | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 | step                 | Step value for the number. Smallest acceptable value is 0.001. Defaults to 1.0 if not set. | float | None |
 | unit_of_measurement  | Defines the unit of measurement of the sensor, if any.                      | str | None |
 
@@ -696,7 +699,7 @@ HMD parameters:
 |------------|-----------------------------------------------------------------------------|------|---------|
 | component  | One of the supported MQTT components. For this entity, defaults to `select`. | str  | `select` |
 | optimistic | Flag that defines whether the select entity works in optimistic mode. The default behaviour is `true` if no `state_topic` is defined, otherwise `false`. | bool | None |
-| retain     | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain     | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 | options    | List of selectable options. An empty list or a list with a single item is allowed. | list | `[]` |
 
 ```json
@@ -759,7 +762,7 @@ HMD parameters:
 | optimistic   | Flag that defines whether the switch works in optimistic mode. The default behaviour is `True` if no `state_topic` is defined, otherwise `false`. | bool | None |
 | payload_off  | Payload that represents the OFF state. Used both for comparing against the value received on `state_topic` and for sending the OFF command to `command_topic`. | str  | `OFF` |
 | payload_on   | Payload that represents the ON state. Used both for comparing against the value received on `state_topic` and for sending the ON command to `command_topic`. | str  | `ON` |
-| retain       | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain       | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 | state_topic  | MQTT topic subscribed to receive state updates.                             | str  | None |
 
 ```json
@@ -794,7 +797,7 @@ HMD parameters:
 | min      | Minimum length of the text being set or received.                           | int  | `0` |
 | mode     | Mode of the text entity. Must be either `text` or `password`.               | str  | `text` |
 | pattern  | Regular expression that the text being set or received must match.          | str  | None |
-| retain   | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain   | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 
 ```json
 {
@@ -834,7 +837,7 @@ HMD parameters:
 | state_opening      | Payload that represents the opening state.                                  | str  | `opening` |
 | state_closed       | Payload that represents the closed state.                                   | str  | `closed` |
 | state_closing      | Payload that represents the closing state.                                  | str  | `closing` |
-| retain             | Defines whether the published MQTT message should have the retain flag set. | bool | `False` |
+| retain             | Whether Home Assistant retains commands it publishes to this entity.        | bool | `False` |
 
 ```json
 {

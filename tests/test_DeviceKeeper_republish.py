@@ -10,6 +10,7 @@ from DGB.DGBContext import DGBContext
 def _mock_client():
     client = MagicMock(spec=Client)
     client.subscribe.return_value = (MQTT_ERR_SUCCESS, 1)
+    client.publish.return_value.rc = MQTT_ERR_SUCCESS
     return client
 
 
@@ -33,14 +34,15 @@ def test_republish_last_state_skips_without_state():
     client.publish.assert_not_called()
 
 
-def test_republish_last_state_publishes_state_with_retain_flag():
+def test_republish_last_state_does_not_retain_the_discovery_option():
     client = _mock_client()
     switch = _make_switch(client, retain=True)
     switch.on()
     client.publish.reset_mock()
 
     assert republish_last_state(switch) is True
-    client.publish.assert_called_once_with(switch.state_topic, "ON", retain=True)
+    assert switch.generate_config()["retain"] is True
+    client.publish.assert_called_once_with(switch.state_topic, "ON")
 
 
 def test_republish_entities_writes_config_and_state_for_all_entities():

@@ -535,6 +535,5 @@ def republish_last_state(entity: Discoverable) -> bool:
     last_state = getattr(entity, "last_state", None)
     if last_state is None:
         return False
-    retain = bool(getattr(entity._entity, "retain", False))
-    entity.mqtt_client.publish(entity.state_topic, last_state, retain=retain)
+    entity.mqtt_client.publish(entity.state_topic, last_state)
     return True

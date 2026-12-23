@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: read
+      contents: write
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
       package_version: ${{ steps.validate.outputs.package_version }}

@@ -28,7 +28,6 @@ jobs:
       tag: ${{ steps.validate.outputs.tag }}
       package_version: ${{ steps.validate.outputs.package_version }}
       release_id: ${{ steps.validate.outputs.release_id }}
-      commit_sha: ${{ steps.validate.outputs.commit_sha }}
       target_commitish: ${{ steps.validate.outputs.target_commitish }}
       tag_ref_exists: ${{ steps.validate.outputs.tag_ref_exists }}
       prerelease: ${{ steps.validate.outputs.prerelease }}
@@ -39,6 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
+          WORKFLOW_SHA: ${{ github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
@@ -113,16 +113,11 @@ jobs:
             echo "Could not resolve $commit_ref to a full commit SHA." >&2
             exit 1
           fi
-          if [[ "$tag_ref_exists" == "false" ]]; then
-            default_branch_ref="$(python -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$DEFAULT_BRANCH")"
-            default_branch_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$default_branch_ref" --jq .sha)"
-            if [[ "$commit_sha" != "$default_branch_sha" ]]; then
-              echo "A draft without a Git tag must target the current default-branch tip ($default_branch_sha)." >&2
-              exit 1
-            fi
+          if [[ "$commit_sha" != "$WORKFLOW_SHA" ]]; then
+            echo "The release commit must match the SHA of this default-branch workflow run ($WORKFLOW_SHA)." >&2
+            exit 1
           fi
           echo "tag_ref_exists=$tag_ref_exists" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=$commit_sha" >> "$GITHUB_OUTPUT"
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
@@ -140,13 +135,13 @@ jobs:
       - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.validate-draft.outputs.commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify checked-out commit
         env:
-          COMMIT_SHA: ${{ needs.validate-draft.outputs.commit_sha }}
+          COMMIT_SHA: ${{ github.sha }}
         run: test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
 
       - name: Set up Python
@@ -181,13 +176,13 @@ jobs:
       - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.validate-draft.outputs.commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify checked-out commit
         env:
-          COMMIT_SHA: ${{ needs.validate-draft.outputs.commit_sha }}
+          COMMIT_SHA: ${{ github.sha }}
         run: test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
 
       - name: Set up Python
@@ -359,7 +354,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.validate-draft.outputs.release_id }}
           RELEASE_TAG: ${{ needs.validate-draft.outputs.tag }}
-          COMMIT_SHA: ${{ needs.validate-draft.outputs.commit_sha }}
+          COMMIT_SHA: ${{ github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TAG_REF_EXISTS: ${{ needs.validate-draft.outputs.tag_ref_exists }}
         run: |
@@ -414,7 +409,7 @@ jobs:
           RELEASE_ID: ${{ needs.validate-draft.outputs.release_id }}
           RELEASE_TAG: ${{ needs.validate-draft.outputs.tag }}
           EXPECTED_PRERELEASE: ${{ needs.validate-draft.outputs.prerelease }}
-          COMMIT_SHA: ${{ needs.validate-draft.outputs.commit_sha }}
+          COMMIT_SHA: ${{ github.sha }}
           TAG_REF_EXISTS: ${{ needs.validate-draft.outputs.tag_ref_exists }}
         run: |
           upload_url="$(cat "$RUNNER_TEMP/upload-url.txt")"

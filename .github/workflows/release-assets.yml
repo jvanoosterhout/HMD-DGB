@@ -1,7 +1,7 @@
 name: Prepare draft release assets
 
 # Create the draft Release in GitHub first, then run this workflow with its tag.
-# The workflow adds validated assets but never publishes the Release.
+# The workflow pins the selected commit and attaches validated assets but never publishes.
 on:
   workflow_dispatch:
     inputs:
@@ -26,14 +26,25 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
+      package_version: ${{ steps.validate.outputs.package_version }}
+      release_id: ${{ steps.validate.outputs.release_id }}
+      target_commitish: ${{ steps.validate.outputs.target_commitish }}
+      tag_ref_exists: ${{ steps.validate.outputs.tag_ref_exists }}
+      prerelease: ${{ steps.validate.outputs.prerelease }}
 
     steps:
-      - name: Validate draft tag and release classification
+      - name: Find draft release and resolve its commit
         id: validate
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "Run release preparation from the repository's default branch ($DEFAULT_BRANCH)." >&2
+            exit 1
+          fi
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(a[0-9]+|b[0-9]+|rc[0-9]+)?$ ]]; then
             echo "Tag must use vX.Y.Z, vX.Y.ZaN, vX.Y.ZbN, or vX.Y.ZrcN format." >&2
             exit 1
@@ -44,30 +55,69 @@ jobs:
             expected_prerelease=true
           fi
 
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
-            > "$RUNNER_TEMP/release.json"; then
-            echo "Could not find a GitHub Release for tag $RELEASE_TAG." >&2
-            exit 1
-          fi
-          python - "$RELEASE_TAG" "$expected_prerelease" "$RUNNER_TEMP/release.json" <<'PY'
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            > "$RUNNER_TEMP/releases.json"
+          python - "$RELEASE_TAG" "$expected_prerelease" \
+            "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/release.json" "$GITHUB_OUTPUT" <<'PY'
           import json
           import sys
 
-          tag, expected_prerelease, release_path = sys.argv[1:]
-          with open(release_path, encoding="utf-8") as release_file:
-              release = json.load(release_file)
-
-          if release["tag_name"] != tag:
-              raise SystemExit(f"Release tag {release['tag_name']!r} does not match {tag!r}")
-          if not release["draft"]:
-              raise SystemExit(f"Release {tag} is not a draft")
-          if release["prerelease"] != (expected_prerelease == "true"):
+          tag, expected_prerelease, releases_path, release_path, outputs_path = sys.argv[1:]
+          with open(releases_path, encoding="utf-8") as releases_file:
+              pages = json.load(releases_file)
+          releases = [release for page in pages for release in page]
+          matches = [
+              release for release in releases
+              if release["tag_name"] == tag and release["draft"]
+          ]
+          if len(matches) != 1:
               raise SystemExit(
-                  f"Release prerelease flag does not match tag classification for {tag}"
+                  f"Expected exactly one draft release named {tag}; found {len(matches)}"
               )
+
+          release = matches[0]
+          if release["prerelease"] != (expected_prerelease == "true"):
+              raise SystemExit(f"Release prerelease flag does not match tag classification for {tag}")
+          target = release["target_commitish"]
+          if not target or "\n" in target:
+              raise SystemExit(f"Draft release {tag} has no usable target commit or branch")
+
+          with open(release_path, "w", encoding="utf-8") as release_file:
+              json.dump(release, release_file)
+          with open(outputs_path, "a", encoding="utf-8") as outputs:
+              print(f"tag={tag}", file=outputs)
+              print(f"package_version={tag.removeprefix('v')}", file=outputs)
+              print(f"release_id={release['id']}", file=outputs)
+              print(f"target_commitish={target}", file=outputs)
+              print(f"prerelease={str(release['prerelease']).lower()}", file=outputs)
           PY
 
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          target_commitish="$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["target_commitish"])' "$RUNNER_TEMP/release.json")"
+          tag_ref_error="$RUNNER_TEMP/tag-ref-error.txt"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
+            > "$RUNNER_TEMP/tag-ref.json" 2> "$tag_ref_error"; then
+            tag_ref_exists=true
+            commit_ref="$RELEASE_TAG"
+          elif grep -Fq '(HTTP 404)' "$tag_ref_error"; then
+            tag_ref_exists=false
+            commit_ref="$target_commitish"
+          else
+            cat "$tag_ref_error" >&2
+            exit 1
+          fi
+
+          encoded_ref="$(python -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$commit_ref")"
+          commit_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$encoded_ref" --jq .sha)"
+          if [[ ! "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve $commit_ref to a full commit SHA." >&2
+            exit 1
+          fi
+          if [[ "$commit_sha" != "$WORKFLOW_SHA" ]]; then
+            echo "The release commit must match the SHA of this default-branch workflow run ($WORKFLOW_SHA)." >&2
+            exit 1
+          fi
+          echo "tag_ref_exists=$tag_ref_exists" >> "$GITHUB_OUTPUT"
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
@@ -82,12 +132,17 @@ jobs:
       contents: read
 
     steps:
-      - name: Check out release tag
+      - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ needs.validate-draft.outputs.tag }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify checked-out commit
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -100,6 +155,8 @@ jobs:
           sudo apt-get install -y git gcc build-essential swig liblgpio-dev
 
       - name: Install package and development dependencies
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.validate-draft.outputs.package_version }}
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install -e ".[dev]"
@@ -116,12 +173,17 @@ jobs:
       contents: read
 
     steps:
-      - name: Check out release tag
+      - name: Check out selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ needs.validate-draft.outputs.tag }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify checked-out commit
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -135,19 +197,20 @@ jobs:
 
       - name: Build and check distributions
         env:
-          RELEASE_TAG: ${{ needs.validate-draft.outputs.tag }}
+          PACKAGE_VERSION: ${{ needs.validate-draft.outputs.package_version }}
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.validate-draft.outputs.package_version }}
         run: |
           python -m pip install --upgrade pip build twine
           python -m build
           python -m twine check dist/*
-          python - "$RELEASE_TAG" <<'PY'
+          python - "$PACKAGE_VERSION" <<'PY'
           import email
           import pathlib
           import sys
           import tarfile
           import zipfile
 
-          expected_version = sys.argv[1].removeprefix("v")
+          expected_version = sys.argv[1]
           distributions = pathlib.Path("dist")
           wheels = list(distributions.glob("*.whl"))
           sdists = list(distributions.glob("*.tar.gz"))
@@ -176,6 +239,7 @@ jobs:
                       f"expected HMD-DGB {expected_version}"
                   )
           PY
+          sha256sum dist/*.whl dist/*.tar.gz > dist/SHA256SUMS
 
       - name: Upload the checked distributions as a workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -189,7 +253,7 @@ jobs:
     name: Attach assets to draft release
     needs: [validate-draft, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
 
@@ -200,51 +264,207 @@ jobs:
           name: release-distributions
           path: dist
 
-      - name: Recheck draft and attach assets without overwriting
+      - name: Validate assets and the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.validate-draft.outputs.release_id }}
           RELEASE_TAG: ${{ needs.validate-draft.outputs.tag }}
+          EXPECTED_PRERELEASE: ${{ needs.validate-draft.outputs.prerelease }}
+          TARGET_COMMITISH: ${{ needs.validate-draft.outputs.target_commitish }}
         run: |
-          expected_prerelease=false
-          if [[ "$RELEASE_TAG" =~ (a|b|rc)[0-9]+$ ]]; then
-            expected_prerelease=true
-          fi
-
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
-            > "$RUNNER_TEMP/release.json"; then
-            echo "Could not find a GitHub Release for tag $RELEASE_TAG." >&2
-            exit 1
-          fi
-          python - "$RELEASE_TAG" "$expected_prerelease" "$RUNNER_TEMP/release.json" \
-            "$RUNNER_TEMP/existing-assets.txt" <<'PY'
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            > "$RUNNER_TEMP/release.json"
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            > "$RUNNER_TEMP/assets.json"
+          python - "$RELEASE_TAG" "$EXPECTED_PRERELEASE" "$TARGET_COMMITISH" \
+            "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/assets.json" \
+            "$RUNNER_TEMP/upload-url.txt" "$RUNNER_TEMP/missing-assets.txt" <<'PY'
+          import hashlib
           import json
+          import pathlib
           import sys
+          import urllib.parse
 
-          tag, expected_prerelease, release_path, assets_path = sys.argv[1:]
+          tag, expected_prerelease, original_target, release_path, assets_path, url_path, missing_path = sys.argv[1:]
           with open(release_path, encoding="utf-8") as release_file:
               release = json.load(release_file)
-
           if release["tag_name"] != tag or not release["draft"]:
               raise SystemExit(f"Release {tag} is no longer the expected draft")
           if release["prerelease"] != (expected_prerelease == "true"):
               raise SystemExit(f"Release prerelease flag no longer matches tag {tag}")
-          with open(assets_path, "w", encoding="utf-8") as assets_file:
-              for asset in release["assets"]:
-                  print(asset["name"], file=assets_file)
+          if release["target_commitish"] != original_target:
+              raise SystemExit("Draft target changed after validation; refusing to attach assets")
+
+          upload_url = release["upload_url"].split("{", 1)[0]
+          parsed_url = urllib.parse.urlparse(upload_url)
+          if parsed_url.scheme != "https" or parsed_url.netloc != "uploads.github.com":
+              raise SystemExit(f"Unexpected release upload URL: {upload_url!r}")
+          with open(url_path, "w", encoding="utf-8") as url_file:
+              print(upload_url, file=url_file)
+
+          distributions = sorted(
+              [*pathlib.Path("dist").glob("*.whl"), *pathlib.Path("dist").glob("*.tar.gz")]
+          )
+          if len(distributions) != 2 or len(list(pathlib.Path("dist").glob("*"))) != 3:
+              raise SystemExit("Expected one wheel, one source distribution, and SHA256SUMS")
+
+          expected = {}
+          with open("dist/SHA256SUMS", encoding="utf-8") as checksums:
+              for line in checksums:
+                  digest, relative_path = line.rstrip("\n").split(maxsplit=1)
+                  name = pathlib.Path(relative_path.lstrip("*")).name
+                  path = pathlib.Path("dist") / name
+                  actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                  if actual_digest != digest:
+                      raise SystemExit(f"Local checksum mismatch for {name}")
+                  expected[name] = {"digest": f"sha256:{digest}", "size": path.stat().st_size}
+          if set(expected) != {path.name for path in distributions}:
+              raise SystemExit("Checksum manifest does not match the two distributions")
+
+          with open(assets_path, encoding="utf-8") as assets_file:
+              pages = json.load(assets_file)
+          assets = [asset for page in pages for asset in page]
+          names = [asset["name"] for asset in assets]
+          if len(names) != len(set(names)):
+              raise SystemExit("Draft release contains duplicate asset names")
+          unexpected = set(names) - set(expected)
+          if unexpected:
+              raise SystemExit(
+                  "Draft release contains unexpected assets: " + ", ".join(sorted(unexpected))
+              )
+
+          existing = {asset["name"]: asset for asset in assets}
+          for name, metadata in existing.items():
+              if (
+                  metadata.get("digest") != expected[name]["digest"]
+                  or metadata["size"] != expected[name]["size"]
+              ):
+                  raise SystemExit(
+                      f"Existing asset {name} differs from this build; refusing to replace it"
+                  )
+
+          with open(missing_path, "w", encoding="utf-8") as missing_file:
+              for name in sorted(set(expected) - set(existing)):
+                  print(name, file=missing_file)
           PY
 
-          mapfile -t assets < <(find dist -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \) | sort)
-          if [[ "${#assets[@]}" -ne 2 ]]; then
-            echo "Expected exactly one wheel and one source distribution." >&2
-            exit 1
-          fi
-
-          for asset in "${assets[@]}"; do
-            asset_name="${asset##*/}"
-            if grep -Fxq "$asset_name" "$RUNNER_TEMP/existing-assets.txt"; then
-              echo "Release already contains $asset_name; refusing to overwrite." >&2
+      - name: Pin the draft to the validated commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.validate-draft.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.validate-draft.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG_REF_EXISTS: ${{ needs.validate-draft.outputs.tag_ref_exists }}
+        run: |
+          if [[ "$TAG_REF_EXISTS" == "true" ]]; then
+            tag_ref_error="$RUNNER_TEMP/tag-ref-error.txt"
+            if ! gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha \
+              > "$RUNNER_TEMP/current-tag-commit.txt" 2> "$tag_ref_error"; then
+              cat "$tag_ref_error" >&2
               exit 1
             fi
+            current_tag_commit="$(cat "$RUNNER_TEMP/current-tag-commit.txt")"
+            if [[ "$current_tag_commit" != "$COMMIT_SHA" ]]; then
+              echo "Tag $RELEASE_TAG moved after validation; refusing to attach assets." >&2
+              exit 1
+            fi
+          else
+            tag_ref_error="$RUNNER_TEMP/tag-ref-error.txt"
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
+              > /dev/null 2> "$tag_ref_error"; then
+              echo "Tag $RELEASE_TAG appeared after validation; rerun the workflow to validate it." >&2
+              exit 1
+            elif ! grep -Fq '(HTTP 404)' "$tag_ref_error"; then
+              cat "$tag_ref_error" >&2
+              exit 1
+            fi
+            default_branch_ref="$(python -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$DEFAULT_BRANCH")"
+            default_branch_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$default_branch_ref" --jq .sha)"
+            if [[ "$default_branch_sha" != "$COMMIT_SHA" ]]; then
+              echo "The default branch advanced after validation; rerun release preparation." >&2
+              exit 1
+            fi
+
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+              -f "target_commitish=$COMMIT_SHA" > "$RUNNER_TEMP/pinned-release.json"
+            python - "$RUNNER_TEMP/pinned-release.json" "$RELEASE_TAG" "$COMMIT_SHA" <<'PY'
+          import json
+          import sys
+
+          release_path, tag, commit_sha = sys.argv[1:]
+          with open(release_path, encoding="utf-8") as release_file:
+              release = json.load(release_file)
+          if not release["draft"] or release["tag_name"] != tag:
+              raise SystemExit("Release changed while pinning its target commit")
+          if release["target_commitish"] != commit_sha:
+              raise SystemExit("GitHub did not pin the draft release to the validated commit")
+          PY
+          fi
+
+      - name: Upload missing assets and verify their server checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.validate-draft.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.validate-draft.outputs.tag }}
+          EXPECTED_PRERELEASE: ${{ needs.validate-draft.outputs.prerelease }}
+          COMMIT_SHA: ${{ github.sha }}
+          TAG_REF_EXISTS: ${{ needs.validate-draft.outputs.tag_ref_exists }}
+        run: |
+          upload_url="$(cat "$RUNNER_TEMP/upload-url.txt")"
+          mapfile -t missing_assets < "$RUNNER_TEMP/missing-assets.txt"
+          for asset_name in "${missing_assets[@]}"; do
+            asset="dist/$asset_name"
+            encoded_name="$(python -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$asset_name")"
+            curl --fail-with-body --silent --show-error --retry 3 \
+              -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$asset" \
+              "$upload_url?name=$encoded_name" \
+              > "$RUNNER_TEMP/uploaded-asset.json"
           done
 
-          gh release upload "$RELEASE_TAG" "${assets[@]}"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            > "$RUNNER_TEMP/release-final.json"
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            > "$RUNNER_TEMP/assets-final.json"
+          python - "$RELEASE_TAG" "$EXPECTED_PRERELEASE" "$COMMIT_SHA" "$TAG_REF_EXISTS" \
+            "$RUNNER_TEMP/release-final.json" "$RUNNER_TEMP/assets-final.json" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+
+          tag, expected_prerelease, commit_sha, tag_ref_exists, release_path, assets_path = sys.argv[1:]
+          with open(release_path, encoding="utf-8") as release_file:
+              release = json.load(release_file)
+          if release["tag_name"] != tag or not release["draft"]:
+              raise SystemExit(f"Release {tag} is no longer the expected draft")
+          if release["prerelease"] != (expected_prerelease == "true"):
+              raise SystemExit(f"Release prerelease flag no longer matches tag {tag}")
+          if tag_ref_exists == "false" and release["target_commitish"] != commit_sha:
+              raise SystemExit("Draft release is not pinned to the validated commit")
+
+          with open(assets_path, encoding="utf-8") as assets_file:
+              pages = json.load(assets_file)
+          assets = [asset for page in pages for asset in page]
+          distributions = sorted(
+              [*pathlib.Path("dist").glob("*.whl"), *pathlib.Path("dist").glob("*.tar.gz")]
+          )
+          expected = {}
+          for path in distributions:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              expected[path.name] = {"digest": f"sha256:{digest}", "size": path.stat().st_size}
+          names = [asset["name"] for asset in assets]
+          if len(names) != len(set(names)) or set(names) != set(expected):
+              raise SystemExit("Uploaded release assets do not match the two built distributions")
+          for asset in assets:
+              metadata = expected[asset["name"]]
+              if asset.get("digest") != metadata["digest"] or asset["size"] != metadata["size"]:
+                  raise SystemExit(f"Uploaded asset checksum or size mismatch: {asset['name']}")
+          PY

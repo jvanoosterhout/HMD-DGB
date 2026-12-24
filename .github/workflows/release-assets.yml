@@ -71,9 +71,11 @@ jobs:
             exit 1
           fi
 
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "package_version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "package_version=${RELEASE_TAG#v}"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
   build:
     name: Build and verify release distributions
     needs: validate-draft

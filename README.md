@@ -4,7 +4,8 @@
 [![GitHub last commit (branch)](https://img.shields.io/github/last-commit/jvanoosterhout/HMD-DGB/main.svg)](https://github.com/jvanoosterhout/HMD-DGB)
 [![Tests](https://img.shields.io/github/actions/workflow/status/jvanoosterhout/HMD-DGB/CI-python-package.yml?branch=main&label=tests)](https://github.com/jvanoosterhout/HMD-DGB/actions/workflows/CI-python-package.yml)
 [![Coverage](https://raw.githubusercontent.com/jvanoosterhout/HMD-DGB/python-coverage-comment-action-data/badge.svg)](https://github.com/jvanoosterhout/HMD-DGB/tree/python-coverage-comment-action-data)
-[![Releases](https://img.shields.io/github/v/release/jvanoosterhout/HMD-DGB.svg?include_prereleases)](https://github.com/jvanoosterhout/HMD-DGB/releases)
+[![Stable](https://img.shields.io/github/v/release/jvanoosterhout/HMD-DGB.svg?label=stable)](https://github.com/jvanoosterhout/HMD-DGB/releases/latest)
+[![Release incl. prereleases](https://img.shields.io/github/v/release/jvanoosterhout/HMD-DGB.svg?include_prereleases&label=incl.-prereleases)](https://github.com/jvanoosterhout/HMD-DGB/releases)
 [![Downloads](https://img.shields.io/github/downloads/jvanoosterhout/HMD-DGB/total.svg)](https://github.com/jvanoosterhout/HMD-DGB/releases)
 
 Control Raspberry Pi GPIO pins via MQTT with devices that Home Assistant discovers automatically. Connect your hardware to smart home automation through declarative device bindings using Durable Rules.
